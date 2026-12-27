@@ -514,7 +514,10 @@ func parseLimit(r *http.Request, fallback int) int {
 
 func seedIfEmpty(db *sql.DB) {
 	st, err := getStatus(db)
-	if err != nil || strings.TrimSpace(st.Content) != "" {
+	if err != nil || st.UpdatedAt != "" {
+		return
+	}
+	if posts, err := listPosts(db, false, 1); err != nil || len(posts) > 0 {
 		return
 	}
 	_, _ = upsertStatus(db, strings.Join([]string{
