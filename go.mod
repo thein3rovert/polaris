@@ -3,6 +3,7 @@ module github.com/thein3rovert/polaris
 go 1.24.6
 
 require (
+	github.com/a-h/templ v0.3.943
 	github.com/yuin/goldmark v1.7.13
 	golang.org/x/crypto v0.36.0
 	modernc.org/sqlite v1.37.0
@@ -15,9 +16,7 @@ require (
 	github.com/ncruces/go-strftime v0.1.9 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	golang.org/x/exp v0.0.0-20250305212735-054e65f0b394 // indirect
-	golang.org/x/mod v0.26.0 // indirect
 	golang.org/x/sys v0.34.0 // indirect
-	golang.org/x/tools v0.35.0 // indirect
 	modernc.org/libc v1.62.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.9.1 // indirect
