@@ -25,6 +25,7 @@ type App struct {
 	AdminPassword string
 	APIKey        string
 	SiteURL       string
+	GlossaryDir   string
 }
 
 func (a *App) Routes() http.Handler {
@@ -45,6 +46,7 @@ func (a *App) Routes() http.Handler {
 
 	// Public JSON API (consumed by blog.thein3rovert.dev/now)
 	mux.HandleFunc("GET /api/now", a.withCORS(a.handleAPINow))
+	mux.HandleFunc("GET /api/glossary", a.withCORS(a.handleAPIGlossary))
 	mux.HandleFunc("GET /api/posts", a.withCORS(a.handleAPIListPosts))
 	mux.HandleFunc("GET /api/posts/{slug}", a.withCORS(a.handleAPIGetPost))
 

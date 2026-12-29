@@ -20,6 +20,7 @@ func main() {
 	adminPass := config.Env("ADMIN_PASSWORD", "")
 	apiKey := config.Env("NOW_API_KEY", "")
 	siteURL := config.Env("NOW_SITE_URL", "http://localhost:3535")
+	glossaryDir := config.Env("GLOSSARY_DIR", "/data/glossary")
 
 	db, err := sqlite.Open(dbPath, migrations)
 	if err != nil {
@@ -41,6 +42,7 @@ func main() {
 		AdminPassword: adminPass,
 		APIKey:        apiKey,
 		SiteURL:       siteURL,
+		GlossaryDir:   glossaryDir,
 	}
 
 	srv := &http.Server{
