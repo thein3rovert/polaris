@@ -13,20 +13,31 @@ import (
 )
 
 type Glossary struct {
-	Name    string         `json:"name"`
-	Updated string         `json:"updated"`
-	Terms   []GlossaryTerm `json:"terms"`
+	Name        string         `json:"name"`
+	Title       string         `json:"title"`
+	Description string         `json:"description"`
+	Date        string         `json:"date"`
+	Updated     string         `json:"updated"`
+	Status      string         `json:"status"`
+	Terms       []GlossaryTerm `json:"terms"`
+}
+
+type RelatedLink struct {
+	Label  string `json:"label"`
+	Anchor string `json:"anchor"`
 }
 
 type GlossaryTerm struct {
-	Title        string   `json:"title"`
-	ShortMeaning string   `json:"short_meaning"`
-	FullTitle    string   `json:"full_title"`
-	Category     string   `json:"category"`
-	Date         string   `json:"date"`
-	Body         string   `json:"body"`
-	Line         int      `json:"line"`
-	Example      *Example `json:"example,omitempty"`
+	Title        string        `json:"title"`
+	ShortMeaning string        `json:"short_meaning"`
+	FullTitle    string        `json:"full_title"`
+	Category     string        `json:"category"`
+	Date         string        `json:"date"`
+	Also         []string      `json:"also"`
+	Related      []RelatedLink `json:"related"`
+	Body         string        `json:"body"`
+	Line         int           `json:"line"`
+	Example      *Example      `json:"example,omitempty"`
 }
 
 type Example struct {
@@ -58,7 +69,7 @@ func parseGlossaryWithMeta(text string) (Glossary, bool) {
 		Terms: []GlossaryTerm{},
 	}
 
-	startIdx, publish := parseGlossaryFrontmatter(lines, &glossary.Updated)
+	startIdx, publish := parseGlossaryFrontmatter(lines, &glossary)
 
 	currentCategory := ""
 	var currentTerm *glossaryTermBuilder
@@ -104,12 +115,22 @@ func parseGlossaryWithMeta(text string) (Glossary, bool) {
 			continue
 		}
 
+		if strings.HasPrefix(line, "### ") {
+			title := strings.TrimSpace(line[4:])
+			if title != "" {
+				flush()
+				currentTerm = newV2GlossaryTermBuilder(title, currentCategory, lineNo)
+			}
+			continue
+		}
+
 		if strings.TrimSpace(line) == "---" {
 			flush()
 			continue
 		}
 
-		if strings.HasPrefix(line, "- **") {
+		inV2Term := currentTerm != nil && currentTerm.isV2
+		if !inV2Term && strings.HasPrefix(line, "- **") {
 			if parsed, ok := parseGlossaryHeading(line); ok {
 				flush()
 				currentTerm = newGlossaryTermBuilder(parsed, currentCategory, lineNo)
@@ -126,7 +147,7 @@ func parseGlossaryWithMeta(text string) (Glossary, bool) {
 	return glossary, publish
 }
 
-func parseGlossaryFrontmatter(lines []string, updated *string) (int, bool) {
+func parseGlossaryFrontmatter(lines []string, glossary *Glossary) (int, bool) {
 	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
 		return 0, false
 	}
@@ -143,12 +164,38 @@ func parseGlossaryFrontmatter(lines []string, updated *string) (int, bool) {
 	}
 
 	publish := false
+	inDescription := false
 	for _, raw := range lines[1:closeIdx] {
+		if inDescription && (strings.HasPrefix(raw, "  ") || strings.HasPrefix(raw, "\t")) && strings.TrimSpace(raw) != "" {
+			if glossary.Description != "" {
+				glossary.Description += " "
+			}
+			glossary.Description += strings.TrimSpace(raw)
+			continue
+		}
+		inDescription = false
+
 		trimmed := strings.TrimSpace(raw)
-		if rest, ok := strings.CutPrefix(trimmed, "updated:"); ok {
-			*updated = strings.TrimSpace(rest)
-		} else if rest, ok := strings.CutPrefix(trimmed, "publish:"); ok {
-			publish = strings.EqualFold(strings.TrimSpace(rest), "true")
+		rawKey, rawVal, ok := strings.Cut(trimmed, ":")
+		if !ok {
+			continue
+		}
+		key := strings.TrimSpace(rawKey)
+		val := strings.TrimSpace(rawVal)
+		switch key {
+		case "title":
+			glossary.Title = val
+		case "description":
+			glossary.Description = val
+			inDescription = true
+		case "date":
+			glossary.Date = val
+		case "updated":
+			glossary.Updated = val
+		case "status":
+			glossary.Status = val
+		case "publish":
+			publish = strings.EqualFold(val, "true")
 		}
 	}
 
@@ -328,16 +375,19 @@ func parseExampleLine(line string) (string, bool) {
 }
 
 type glossaryTermBuilder struct {
-	title        string
-	shortMeaning string
-	fullTitle    string
-	category     string
-	date         string
-	line         int
-	bodyLines    []string
-	example      *glossaryExampleBuilder
-	inExample    bool
-	inFence      bool
+	title         string
+	shortMeaning  string
+	fullTitle     string
+	category      string
+	date          string
+	also          []string
+	line          int
+	bodyLines     []string
+	example       *glossaryExampleBuilder
+	inExample     bool
+	inFence       bool
+	isV2          bool
+	expectingAlso bool
 }
 
 func newGlossaryTermBuilder(h parsedGlossaryHeading, category string, line int) *glossaryTermBuilder {
@@ -351,12 +401,106 @@ func newGlossaryTermBuilder(h parsedGlossaryHeading, category string, line int) 
 		fullTitle:    h.fullTitle,
 		category:     category,
 		date:         h.date,
+		also:         []string{},
 		line:         line,
 		bodyLines:    bodyLines,
 	}
 }
 
+func newV2GlossaryTermBuilder(title, category string, line int) *glossaryTermBuilder {
+	return &glossaryTermBuilder{
+		title:         title,
+		shortMeaning:  "",
+		fullTitle:     title,
+		category:      category,
+		also:          []string{},
+		line:          line,
+		isV2:          true,
+		expectingAlso: true,
+	}
+}
+
+func parseAlsoLine(line string) ([]string, string, bool) {
+	trimmed := strings.TrimSpace(line)
+	rest, ok := strings.CutPrefix(trimmed, "*Also:")
+	if !ok {
+		return nil, "", false
+	}
+	inner, ok := strings.CutSuffix(rest, "*")
+	if !ok {
+		return nil, "", false
+	}
+	inner = strings.TrimSpace(inner)
+
+	aliases := []string{}
+	date := ""
+	for _, segment := range strings.Split(inner, "·") {
+		seg := strings.TrimSpace(segment)
+		if seg == "" {
+			continue
+		}
+		if learntVal, ok := strings.CutPrefix(seg, "Learnt:"); ok {
+			date = strings.TrimSpace(learntVal)
+		} else {
+			for _, part := range strings.Split(seg, ",") {
+				cleaned := strings.TrimSpace(strings.Trim(strings.TrimSpace(part), "`"))
+				if cleaned != "" {
+					aliases = append(aliases, cleaned)
+				}
+			}
+		}
+	}
+	return aliases, date, true
+}
+
+func parseRelatedLinks(line string) []RelatedLink {
+	trimmed := strings.TrimLeft(line, " \t")
+	rest, ok := strings.CutPrefix(trimmed, "- **Related concepts:**")
+	if !ok {
+		return nil
+	}
+
+	var links []RelatedLink
+	cursor := rest
+	for {
+		openIdx := strings.IndexByte(cursor, '[')
+		if openIdx == -1 {
+			break
+		}
+		afterOpen := cursor[openIdx+1:]
+		midIdx := strings.Index(afterOpen, "](#")
+		if midIdx == -1 {
+			cursor = afterOpen
+			continue
+		}
+		label := strings.TrimSpace(afterOpen[:midIdx])
+		afterMid := afterOpen[midIdx+3:]
+		closeIdx := strings.IndexByte(afterMid, ')')
+		if closeIdx == -1 {
+			break
+		}
+		anchor := strings.TrimSpace(afterMid[:closeIdx])
+		if label != "" && anchor != "" {
+			links = append(links, RelatedLink{Label: label, Anchor: anchor})
+		}
+		cursor = afterMid[closeIdx+1:]
+	}
+	return links
+}
+
 func (b *glossaryTermBuilder) pushLine(rawLine string) {
+	if b.expectingAlso {
+		if strings.TrimSpace(rawLine) == "" {
+			return
+		}
+		b.expectingAlso = false
+		if aliases, date, ok := parseAlsoLine(rawLine); ok {
+			b.also = aliases
+			b.date = date
+			return
+		}
+	}
+
 	if b.inExample {
 		if content, ok := parseExampleLine(rawLine); ok {
 			if strings.HasPrefix(strings.TrimLeft(content, " \t"), "```") {
@@ -409,9 +553,25 @@ func (b *glossaryTermBuilder) pushLine(rawLine string) {
 
 func (b *glossaryTermBuilder) finish() GlossaryTerm {
 	trimmed := trimBlankEdges(b.bodyLines)
+	related := []RelatedLink{}
+	inFence := false
+	for _, line := range trimmed {
+		if strings.HasPrefix(strings.TrimLeft(line, " \t"), "```") {
+			inFence = !inFence
+			continue
+		}
+		if !inFence {
+			related = append(related, parseRelatedLinks(line)...)
+		}
+	}
+
 	var ex *Example
 	if b.example != nil {
 		ex = b.example.finish()
+	}
+	also := b.also
+	if also == nil {
+		also = []string{}
 	}
 	return GlossaryTerm{
 		Title:        b.title,
@@ -419,6 +579,8 @@ func (b *glossaryTermBuilder) finish() GlossaryTerm {
 		FullTitle:    b.fullTitle,
 		Category:     b.category,
 		Date:         b.date,
+		Also:         also,
+		Related:      related,
 		Body:         strings.Join(trimmed, "\n"),
 		Line:         b.line,
 		Example:      ex,
@@ -477,6 +639,9 @@ func (a *App) handleAPIGlossary(w http.ResponseWriter, r *http.Request) {
 
 	glossaries := make([]Glossary, 0, len(mdNames))
 	for _, name := range mdNames {
+		if strings.HasPrefix(name, "_") {
+			continue
+		}
 		fullPath := filepath.Join(dir, name)
 		g, publish, err := parseGlossaryFile(fullPath)
 		if err != nil {
@@ -486,7 +651,7 @@ func (a *App) handleAPIGlossary(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		if publish {
+		if publish && !strings.EqualFold(g.Status, "draft") {
 			glossaries = append(glossaries, g)
 		}
 	}

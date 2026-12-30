@@ -242,3 +242,196 @@ func TestGlossaryMissingDirIsJSONError(t *testing.T) {
 		t.Fatalf("JSON error body missing 'error' key: %v", payload)
 	}
 }
+
+func TestParseGlossaryV2(t *testing.T) {
+	t.Run("v2 canonical term with frontmatter, also, learnt, and related", func(t *testing.T) {
+		input := `---
+title: Network Glossary
+description: Plain-English notes
+  on networking.
+date: 2026-10-05
+updated: 2026-12-30
+tags:
+  - glossary
+status: active
+publish: true
+---
+# Network Glossary
+
+## Switching and VLANs
+
+### Access VLAN
+*Also: ` + "`switchport access vlan`" + `, access port · Learnt: 2026-11-25*
+
+- **What it is:** The single VLAN assigned to a switch access port.
+- **Example:** ` + "`VLAN 20`" + ` for user desks.
+- **Related concepts:** [Access Point](#access-point), [Port](#port)
+`
+		g, publish := parseGlossaryWithMeta(input)
+		if !publish {
+			t.Fatalf("expected publish=true")
+		}
+		if g.Title != "Network Glossary" || g.Description != "Plain-English notes on networking." || g.Date != "2026-10-05" || g.Updated != "2026-12-30" || g.Status != "active" {
+			t.Fatalf("unexpected frontmatter fields: %+v", g)
+		}
+		if len(g.Terms) != 1 {
+			t.Fatalf("len(terms)=%d, want 1", len(g.Terms))
+		}
+		term := g.Terms[0]
+		if term.Title != "Access VLAN" || term.FullTitle != "Access VLAN" || term.ShortMeaning != "" {
+			t.Fatalf("unexpected heading fields: %+v", term)
+		}
+		if len(term.Also) != 2 || term.Also[0] != "switchport access vlan" || term.Also[1] != "access port" {
+			t.Fatalf("also=%v, want [switchport access vlan, access port]", term.Also)
+		}
+		if term.Date != "2026-11-25" {
+			t.Fatalf("date=%q, want 2026-11-25", term.Date)
+		}
+		if strings.Contains(term.Body, "*Also:") || strings.Contains(term.Body, "### Access VLAN") {
+			t.Fatalf("body should exclude heading and Also line: %q", term.Body)
+		}
+		if len(term.Related) != 2 || term.Related[0] != (RelatedLink{Label: "Access Point", Anchor: "access-point"}) || term.Related[1] != (RelatedLink{Label: "Port", Anchor: "port"}) {
+			t.Fatalf("related=%+v", term.Related)
+		}
+	})
+
+	t.Run("v2 term without Also line", func(t *testing.T) {
+		input := `# ServiceNow Glossary
+
+## Platform basics
+
+### Record Producer
+
+- **What it is:** A catalog item that creates a task record.
+- **Related concepts:** [Catalog Item](#catalog-item)
+`
+		g := ParseGlossary(input)
+		if len(g.Terms) != 1 {
+			t.Fatalf("len(terms)=%d, want 1", len(g.Terms))
+		}
+		term := g.Terms[0]
+		if len(term.Also) != 0 || term.Date != "" {
+			t.Fatalf("expected empty also/date, got also=%v date=%q", term.Also, term.Date)
+		}
+		if len(term.Related) != 1 || term.Related[0].Anchor != "catalog-item" {
+			t.Fatalf("unexpected related: %+v", term.Related)
+		}
+	})
+
+	t.Run("v2 fence with fake heading and related after fence", func(t *testing.T) {
+		input := "# Network Glossary\n\n## Infoblox\n\n" +
+			"### Network\n" +
+			"*Also: `scope` · Learnt: 2026-11-21*\n\n" +
+			"- **What it is:** A subnet container.\n" +
+			"```text\n" +
+			"### Fake Heading\n" +
+			"- **Related concepts:** [Ignored](#ignored)\n" +
+			"```\n" +
+			"- **Related concepts:** [DHCP Range](#dhcp-range)\n"
+
+		g := ParseGlossary(input)
+		if len(g.Terms) != 1 {
+			t.Fatalf("len(terms)=%d, want 1", len(g.Terms))
+		}
+		term := g.Terms[0]
+		if !strings.Contains(term.Body, "### Fake Heading") {
+			t.Fatalf("body missing verbatim fenced heading: %q", term.Body)
+		}
+		if len(term.Related) != 1 || term.Related[0].Anchor != "dhcp-range" {
+			t.Fatalf("expected only dhcp-range related link, got %+v", term.Related)
+		}
+	})
+
+	t.Run("mixed v1 and v2 in one file both parse", func(t *testing.T) {
+		input := `# Network Glossary
+
+## Mixed
+
+- **Trunk port** *(learnt 2026-11-20)*
+  - **What it is:** A switch port carrying tagged traffic.
+
+### Modern Term
+*Also: ` + "`modern`" + ` · Learnt: 2026-12-30*
+
+- **What it is:** A v2 heading term.
+`
+		g := ParseGlossary(input)
+		if len(g.Terms) != 2 {
+			t.Fatalf("len(terms)=%d, want 2", len(g.Terms))
+		}
+		if g.Terms[0].Title != "Trunk port" || g.Terms[0].Date != "2026-11-20" {
+			t.Fatalf("unexpected v1 term: %+v", g.Terms[0])
+		}
+		if g.Terms[1].Title != "Modern Term" || len(g.Terms[1].Also) != 1 || g.Terms[1].Also[0] != "modern" {
+			t.Fatalf("unexpected v2 term: %+v", g.Terms[1])
+		}
+	})
+}
+
+func TestGlossaryDraftAndInboxExcludedEvenWhenPublished(t *testing.T) {
+	dir := t.TempDir()
+
+	active := `---
+title: Public Glossary
+status: active
+publish: true
+---
+# Public Glossary
+
+## Basics
+
+### Active Term
+- **What it is:** Visible.
+`
+	draft := `---
+title: Draft Glossary
+status: draft
+publish: true
+---
+# Draft Glossary
+
+## Basics
+
+### Draft Term
+- **What it is:** Must be excluded despite publish: true.
+`
+	inbox := `---
+title: Glossary Inbox
+status: active
+publish: true
+---
+# Glossary Inbox
+
+## To define
+
+### Inbox Term
+- **What it is:** Must be excluded by underscore filename.
+`
+
+	for name, content := range map[string]string{
+		"active.md": active,
+		"draft.md":  draft,
+		"_inbox.md": inbox,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	app := &App{GlossaryDir: dir}
+	rec := httptest.NewRecorder()
+	app.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/glossary", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "Active Term") {
+		t.Fatalf("expected Active Term in response: %s", body)
+	}
+	for _, forbidden := range []string{"Draft Term", "Draft Glossary", "Inbox Term", "Glossary Inbox"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("response leaked excluded content %q: %s", forbidden, body)
+		}
+	}
+}
